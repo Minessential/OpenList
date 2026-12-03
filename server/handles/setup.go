@@ -57,7 +57,7 @@ func InitSetup(c *gin.Context) {
 		Role:       model.ADMIN,
 		BasePath:   "/",
 		Authn:      "[]",
-		Permission: 0x71FF,
+		Permission: model.DefaultAdminPermission,
 	}
 	admin.SetPassword(req.Password)
 	if err := op.CreateUser(admin); err != nil {

@@ -73,6 +73,11 @@ type User struct {
 	AllowLdap  bool   `json:"allow_ldap" gorm:"default:true"`
 }
 
+// DefaultAdminPermission is the permission bitmask granted to a freshly
+// created admin user. It keeps the historical defaults for bits 0-4, 8 and
+// 12-14 and additionally grants server download tasks (bit 16).
+const DefaultAdminPermission = 0x171FF
+
 func (u *User) IsGuest() bool {
 	return u.Role == GUEST
 }

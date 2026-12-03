@@ -44,7 +44,7 @@ func initAdmin() {
 				BasePath: "/",
 				Authn:    "[]",
 				// 0(can see hidden) - 8(webdav read) & 12(can read archives) - 14(can share) & 16(server download)
-				Permission: 0x171FF,
+				Permission: model.DefaultAdminPermission,
 			}
 			if err := op.CreateUser(admin); err != nil {
 				panic(err)

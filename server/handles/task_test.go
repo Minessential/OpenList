@@ -1,6 +1,7 @@
 package handles
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,6 +13,29 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/task"
 	"github.com/OpenListTeam/tache"
 )
+
+type clearErrorOnReadTask struct {
+	*fs.ServerDownloadTask
+}
+
+func (t *clearErrorOnReadTask) GetErr() error {
+	err := t.ServerDownloadTask.GetErr()
+	// Model the worker clearing the error immediately after a reader sees it.
+	t.ServerDownloadTask.SetErr(nil)
+	return err
+}
+
+func TestGetTaskInfoHandlesConcurrentErrorClear(t *testing.T) {
+	download := &clearErrorOnReadTask{ServerDownloadTask: &fs.ServerDownloadTask{}}
+	download.SetErr(errors.New("download interrupted"))
+
+	if info := getTaskInfo(download); info.Error != "download interrupted" {
+		t.Fatalf("expected captured error, got %q", info.Error)
+	}
+	if info := getTaskInfo(download); info.Error != "" {
+		t.Fatalf("expected cleared error on next read, got %q", info.Error)
+	}
+}
 
 func TestGetTaskInfoIncludesServerDownloadFields(t *testing.T) {
 	start := time.Now()

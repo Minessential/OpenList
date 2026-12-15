@@ -163,10 +163,12 @@ func (t *ArchiveContentUploadTask) Run() error {
 
 func (t *ArchiveContentUploadTask) OnSucceeded() {
 	task_group.TransferCoordinator.Done(context.WithoutCancel(t.Ctx()), t.groupID, true)
+	t.NotifyTask("decompress_upload", true)
 }
 
 func (t *ArchiveContentUploadTask) OnFailed() {
 	task_group.TransferCoordinator.Done(context.WithoutCancel(t.Ctx()), t.groupID, false)
+	t.NotifyTask("decompress_upload", false)
 }
 
 func (t *ArchiveContentUploadTask) SetRetry(retry int, maxRetry int) {

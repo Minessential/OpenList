@@ -82,10 +82,12 @@ func (t *FileTransferTask) Run() error {
 
 func (t *FileTransferTask) OnSucceeded() {
 	task_group.TransferCoordinator.Done(context.WithoutCancel(t.Ctx()), t.groupID, true)
+	t.NotifyTask(t.TaskType.String(), true)
 }
 
 func (t *FileTransferTask) OnFailed() {
 	task_group.TransferCoordinator.Done(context.WithoutCancel(t.Ctx()), t.groupID, false)
+	t.NotifyTask(t.TaskType.String(), false)
 }
 
 func (t *FileTransferTask) SetRetry(retry int, maxRetry int) {

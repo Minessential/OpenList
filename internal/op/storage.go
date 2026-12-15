@@ -60,6 +60,9 @@ func CreateStorage(ctx context.Context, storage model.Storage) (uint, error) {
 	if err != nil {
 		return storage.ID, errors.WithMessage(err, "failed create storage in database")
 	}
+	// A new mount has no trustworthy previous state, regardless of form status.
+	storage.Status = ""
+	clearStorageNotification(storage.ID)
 	// already has an id
 	err = initStorage(ctx, storage, storageDriver)
 	go callStorageHooks("add", storageDriver)
@@ -72,11 +75,20 @@ func CreateStorage(ctx context.Context, storage model.Storage) (uint, error) {
 
 // LoadStorage load exist storage in db to memory
 func LoadStorage(ctx context.Context, storage model.Storage) error {
+	if storage.Disabled {
+		clearStorageNotification(storage.ID)
+		return nil
+	}
+	seedStorageNotification(storage)
 	storage.MountPath = utils.FixAndCleanPath(storage.MountPath)
 	// check driver first
 	driverName := storage.Driver
 	driverNew, err := GetDriver(driverName)
 	if err != nil {
+		storage.SetStatus("driver unavailable")
+		if db.UpdateStorage(&storage) == nil {
+			savedStorageNotification(storage, "driver_unavailable")
+		}
 		return errors.WithMessage(err, "failed get driver new")
 	}
 	storageDriver := driverNew()
@@ -96,6 +108,7 @@ func getCurrentGoroutineStack() string {
 // initStorage initialize the driver and store to storagesMap
 func initStorage(ctx context.Context, storage model.Storage, storageDriver driver.Driver) (err error) {
 	defer beginStorageDetailsChange(storage.MountPath)()
+	defer beginStorageNotification(storage)()
 	storageDriver.SetStorage(storage)
 	driverStorage := storageDriver.GetStorage()
 	defer func() {
@@ -103,14 +116,16 @@ func initStorage(ctx context.Context, storage model.Storage, storageDriver drive
 			errInfo := fmt.Sprintf("[panic] err: %v\nstack: %s\n", err, getCurrentGoroutineStack())
 			log.Errorf("panic init storage: %s", errInfo)
 			driverStorage.SetStatus(errInfo)
-			MustSaveDriverStorage(storageDriver)
+			finishStorageNotification(storageDriver, "panic")
 			storagesMap.Store(driverStorage.MountPath, storageDriver)
 		}
 	}()
 	// Unmarshal Addition
+	category := "addition"
 	err = utils.Json.UnmarshalFromString(driverStorage.Addition, storageDriver.GetAddition())
 	if err == nil {
 		if ref, ok := storageDriver.(driver.Reference); ok {
+			category = "reference"
 			if strings.HasPrefix(driverStorage.Remark, "ref:/") {
 				refMountPath := driverStorage.Remark
 				i := strings.Index(refMountPath, "\n")
@@ -133,6 +148,7 @@ func initStorage(ctx context.Context, storage model.Storage, storageDriver drive
 		}
 	}
 	if err == nil {
+		category = "mount"
 		err = storageDriver.Init(ctx)
 	}
 	storagesMap.Store(driverStorage.MountPath, storageDriver)
@@ -145,8 +161,9 @@ func initStorage(ctx context.Context, storage model.Storage, storageDriver drive
 		err = errors.Wrap(err, "failed init storage")
 	} else {
 		driverStorage.SetStatus(WORK)
+		category = "success"
 	}
-	MustSaveDriverStorage(storageDriver)
+	finishStorageNotification(storageDriver, category)
 	return err
 }
 
@@ -177,6 +194,7 @@ func EnableStorage(ctx context.Context, id uint) error {
 		return errors.Errorf("this storage have enabled")
 	}
 	storage.Disabled = false
+	storage.Status = ""
 	err = db.UpdateStorage(storage)
 	if err != nil {
 		return errors.WithMessage(err, "failed update storage in db")
@@ -213,6 +231,7 @@ func DisableStorage(ctx context.Context, id uint) error {
 		return errors.WithMessage(err, "failed update storage in db")
 	}
 	storagesMap.Delete(storage.MountPath)
+	clearStorageNotification(id)
 	go callStorageHooks("del", storageDriver)
 	return nil
 }
@@ -228,6 +247,9 @@ func UpdateStorage(ctx context.Context, storage model.Storage) error {
 	if oldStorage.Driver != storage.Driver {
 		return errors.Errorf("driver cannot be changed")
 	}
+	// The client must not forge the transition baseline.
+	seedStorageNotification(*oldStorage)
+	storage.Status = oldStorage.Status
 	storage.Modified = time.Now()
 	storage.MountPath = utils.FixAndCleanPath(storage.MountPath)
 	err = db.UpdateStorage(&storage)
@@ -235,6 +257,7 @@ func UpdateStorage(ctx context.Context, storage model.Storage) error {
 		return errors.WithMessage(err, "failed update storage in database")
 	}
 	if storage.Disabled {
+		clearStorageNotification(storage.ID)
 		return nil
 	}
 	storageDriver, err := GetStorageByMountPath(oldStorage.MountPath)
@@ -285,6 +308,7 @@ func DeleteStorageById(ctx context.Context, id uint) error {
 	if err := db.DeleteStorageById(id); err != nil {
 		return errors.WithMessage(err, "failed delete storage in database")
 	}
+	clearStorageNotification(id)
 	return dropErr
 }
 
@@ -332,6 +356,12 @@ func updateStorageWithRetry(storage *model.Storage) error {
 
 func saveDriverStorage(driver driver.Driver) error {
 	storage := driver.GetStorage()
+	// Runtime saves may be the first observed operation after a restart.
+	if !hasStorageNotification(storage.ID) {
+		if old, err := db.GetStorageById(storage.ID); err == nil {
+			seedStorageNotification(*old)
+		}
+	}
 	addition := driver.GetAddition()
 	str, err := utils.Json.MarshalToString(addition)
 	if err != nil {
@@ -342,6 +372,7 @@ func saveDriverStorage(driver driver.Driver) error {
 	if err != nil {
 		return errors.WithMessage(err, "failed update storage in database")
 	}
+	savedStorageNotification(*storage)
 	return nil
 }
 

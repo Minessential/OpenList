@@ -43,10 +43,12 @@ func (t *UploadTask) Run() error {
 
 func (t *UploadTask) OnSucceeded() {
 	task_group.TransferCoordinator.Done(context.WithoutCancel(t.Ctx()), stdpath.Join(t.storage.GetStorage().MountPath, t.dstDirActualPath), true)
+	t.NotifyTask("upload", true)
 }
 
 func (t *UploadTask) OnFailed() {
 	task_group.TransferCoordinator.Done(context.WithoutCancel(t.Ctx()), stdpath.Join(t.storage.GetStorage().MountPath, t.dstDirActualPath), false)
+	t.NotifyTask("upload", false)
 }
 
 func (t *UploadTask) SetRetry(retry int, maxRetry int) {

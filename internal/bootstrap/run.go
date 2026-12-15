@@ -15,6 +15,8 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
+	"github.com/OpenListTeam/OpenList/v4/internal/notificationconfig"
+	"github.com/OpenListTeam/OpenList/v4/internal/notify"
 	"github.com/OpenListTeam/OpenList/v4/internal/transcode"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/OpenList/v4/server"
@@ -41,6 +43,9 @@ func Init() {
 }
 
 func Release() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	notify.Shutdown(ctx)
 	db.Close()
 }
 
@@ -89,6 +94,14 @@ func Start() {
 	if conf.Conf.DelayedStart != 0 {
 		utils.Log.Infof("delayed start for %d seconds", conf.Conf.DelayedStart)
 		time.Sleep(time.Duration(conf.Conf.DelayedStart) * time.Second)
+	}
+	notificationSettings, err := notificationconfig.Load()
+	if err != nil {
+		utils.Log.Warn("notification configuration could not be loaded; notifications disabled")
+		notificationSettings = notify.DefaultConfig()
+	}
+	if err := notify.Start(notificationSettings); err != nil {
+		utils.Log.Warn("notification service could not start; notifications disabled")
 	}
 	InitOfflineDownloadTools()
 	LoadStorages()
@@ -282,6 +295,8 @@ func Shutdown(timeout time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); notify.Shutdown(ctx) }()
 	if httpSrv != nil && conf.Conf.Scheme.HttpPort != -1 {
 		wg.Add(1)
 		go func() {

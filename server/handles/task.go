@@ -73,8 +73,8 @@ func stateText(state tache.State) string {
 
 func getTaskInfo[T task.TaskExtensionInfo](task T) TaskInfo {
 	errMsg := ""
-	if task.GetErr() != nil {
-		errMsg = task.GetErr().Error()
+	if err := task.GetErr(); err != nil {
+		errMsg = err.Error()
 	}
 	progress := task.GetProgress()
 	// if progress is NaN, set it to 100
@@ -102,20 +102,21 @@ func getTaskInfo[T task.TaskExtensionInfo](task T) TaskInfo {
 		Error:       errMsg,
 	}
 	if st, ok := any(task).(*fs.ServerDownloadTask); ok {
+		snapshot := st.DownloadSnapshot()
 		info.Type = "server_download"
-		info.DownloadedBytes = st.DownloadedBytes
+		info.DownloadedBytes = snapshot.DownloadedBytes
 		info.SrcPath = st.SrcPath
 		if info.SrcPath == "" {
 			info.SrcPath = stdpath.Join(st.SrcStorageMp, st.SrcActualPath)
 		}
 		info.SrcStorageMp = st.SrcStorageMp
 		info.DstLocalPath = st.DstLocalPath
-		info.Paused = st.Paused
+		info.Paused = snapshot.Paused
 		info.Resumable = st.IsResumable()
-		info.PartialLocalPath = st.PartialLocalPath
-		info.ResumeOffset = st.ResumeOffset
-		info.FailedReason = st.FailedReason
-		if st.Paused {
+		info.PartialLocalPath = snapshot.PartialLocalPath
+		info.ResumeOffset = snapshot.ResumeOffset
+		info.FailedReason = snapshot.FailedReason
+		if snapshot.Paused {
 			info.StateText = "paused"
 		}
 	}
@@ -132,7 +133,7 @@ func argsContains[T comparable](v T, slice ...T) bool {
 
 func isPausedServerDownloadTask(task any) bool {
 	st, ok := task.(*fs.ServerDownloadTask)
-	return ok && st.Paused
+	return ok && st.IsPaused()
 }
 
 func getUserInfo(c *gin.Context) (bool, uint, bool) {
@@ -339,7 +340,7 @@ func deleteServerDownloadLocalFile(t *fs.ServerDownloadTask) error {
 }
 
 func isServerDownloadTaskDone(t *fs.ServerDownloadTask) bool {
-	return argsContains(t.GetState(), tache.StateSucceeded, tache.StateCanceled, tache.StateFailed)
+	return t.IsExecutionComplete() && argsContains(t.GetState(), tache.StateSucceeded, tache.StateCanceled, tache.StateFailed)
 }
 
 func cancelServerDownloadTaskAndWait(tid string, t *fs.ServerDownloadTask) {
@@ -378,10 +379,7 @@ func pauseServerDownloadTask(c *gin.Context) {
 			common.ErrorStrResp(c, "succeeded task cannot be paused", 409)
 			return
 		}
-		t.Paused = true
-		t.Status = "paused"
-		t.FailedReason = ""
-		t.Persist()
+		t.SetPaused(true)
 		fs.ServerDownloadTaskManager.Cancel(t.GetID())
 		common.SuccessResp(c, getTaskInfo(t))
 	})(c)
@@ -393,24 +391,22 @@ func resumeServerDownloadTask(c *gin.Context) {
 			common.ErrorStrResp(c, "succeeded task cannot be resumed", 409)
 			return
 		}
-		if isActiveServerDownloadState(t.GetState()) && !t.Paused {
+		if isActiveServerDownloadState(t.GetState()) && !t.IsPaused() {
 			common.ErrorStrResp(c, "task is already active", 409)
 			return
 		}
-		if t.Paused && !isServerDownloadTaskDone(t) {
+		if t.IsPaused() && !isServerDownloadTaskDone(t) {
 			cancelServerDownloadTaskAndWait(t.GetID(), t)
 			if !isServerDownloadTaskDone(t) {
 				common.ErrorStrResp(c, "task is still canceling", 409)
 				return
 			}
 		}
-		if !t.Paused && !t.IsResumable() {
+		if !t.IsPaused() && !t.IsResumable() {
 			common.ErrorStrResp(c, "task is not resumable", 409)
 			return
 		}
-		t.Paused = false
-		t.FailedReason = ""
-		t.Status = "queued for resume"
+		t.SetPaused(false)
 		ctx, cancel := context.WithCancel(context.Background())
 		t.SetCtx(ctx)
 		t.SetCancelFunc(cancel)

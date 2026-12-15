@@ -202,6 +202,12 @@ func admin(g *gin.RouterGroup) {
 	driver.GET("/names", handles.ListDriverNames)
 	driver.GET("/info", handles.GetDriverInfo)
 
+	notification := g.Group("/notification")
+	notification.GET("/config", handles.GetNotificationConfig)
+	notification.POST("/config", handles.SaveNotificationConfig)
+	notification.POST("/test", handles.TestNotification)
+	notification.GET("/test", handles.GetNotificationTest)
+
 	setting := g.Group("/setting")
 	setting.GET("/get", handles.GetSetting)
 	setting.GET("/list", handles.ListSettings)

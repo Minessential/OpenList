@@ -11,11 +11,12 @@ import (
 
 type TaskExtension struct {
 	tache.Base
-	Creator    *model.User
-	StartTime  *time.Time `json:"start_time,omitempty"`
-	EndTime    *time.Time `json:"end_time,omitempty"`
-	TotalBytes int64
-	ApiUrl     string
+	Creator      *model.User
+	StartTime    *time.Time `json:"start_time,omitempty"`
+	EndTime      *time.Time `json:"end_time,omitempty"`
+	TotalBytes   int64
+	ApiUrl       string
+	Notification *NotificationState `json:"notification,omitempty"`
 }
 
 func (t *TaskExtension) SetCtx(ctx context.Context) {
@@ -26,6 +27,10 @@ func (t *TaskExtension) SetCtx(ctx context.Context) {
 		ctx = context.WithValue(ctx, conf.ApiUrlKey, t.ApiUrl)
 	}
 	t.Base.SetCtx(ctx)
+	n := t.notificationState()
+	n.mu.Lock()
+	n.ctx = ctx
+	n.mu.Unlock()
 }
 
 func (t *TaskExtension) SetCreator(creator *model.User) {
@@ -66,6 +71,7 @@ func (t *TaskExtension) GetTotalBytes() int64 {
 }
 
 func (t *TaskExtension) SetRetry(retry int, maxRetry int) {
+	t.resetNotification(retry)
 	t.Base.SetRetry(retry, maxRetry)
 	if retry > 0 || !conf.Conf.Tasks.AllowRetryCanceled || t.Ctx() == nil {
 		return

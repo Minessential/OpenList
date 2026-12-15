@@ -30,7 +30,7 @@ func isActiveServerDownloadState(state tache.State) bool {
 
 func serverDownloadTaskExists(dstLocalPath string) bool {
 	for _, t := range fs.ServerDownloadTaskManager.GetAll() {
-		if t.DstLocalPath == dstLocalPath && (isActiveServerDownloadState(t.GetState()) || t.Paused) {
+		if t.DstLocalPath == dstLocalPath && (isActiveServerDownloadState(t.GetState()) || t.IsPaused()) {
 			return true
 		}
 	}

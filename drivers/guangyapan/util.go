@@ -85,6 +85,12 @@ func (d *GuangYaPan) postAPI(ctx context.Context, path string, body any, out any
 	return nil
 }
 
+func (*GuangYaPan) IsInformationalStatus(status string) bool {
+	return status == "SMS sending in progress..." ||
+		status == "SMS sent successfully. Please fill verify_code and save to complete login." ||
+		(strings.HasPrefix(status, "SMS send failed: ") && strings.HasSuffix(status, ". Please check captcha/meta and set send_code=true to retry."))
+}
+
 func (d *GuangYaPan) setTempStatus(status string) {
 	if d.statusTimer != nil {
 		d.statusTimer.Stop()

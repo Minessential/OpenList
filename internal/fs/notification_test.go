@@ -1,0 +1,211 @@
+package fs
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/driver"
+	"github.com/OpenListTeam/OpenList/v4/internal/model"
+	"github.com/OpenListTeam/OpenList/v4/internal/notify"
+	"github.com/OpenListTeam/OpenList/v4/internal/stream"
+	"github.com/OpenListTeam/OpenList/v4/pkg/http_range"
+	"github.com/OpenListTeam/tache"
+)
+
+type fsNotificationRecorder struct{ events []notify.Event }
+
+func (r *fsNotificationRecorder) Publish(e notify.Event) bool {
+	r.events = append(r.events, e)
+	return true
+}
+func (*fsNotificationRecorder) Configure(notify.Config) error        { return nil }
+func (*fsNotificationRecorder) Test(uint) (notify.TestResult, error) { return notify.TestResult{}, nil }
+func (*fsNotificationRecorder) TestStatus(string, uint) (notify.TestResult, bool) {
+	return notify.TestResult{}, false
+}
+func (*fsNotificationRecorder) Shutdown(context.Context) {}
+func fsRecordNotifications(t *testing.T) *fsNotificationRecorder {
+	t.Helper()
+	r := &fsNotificationRecorder{}
+	t.Cleanup(notify.SetService(r))
+	previous := conf.Conf
+	conf.Conf = conf.DefaultConfig(t.TempDir())
+	t.Cleanup(func() { conf.Conf = previous })
+	return r
+}
+
+// The fake source executes the real ServerDownloadTask.Run and tache worker.
+type notificationSource struct {
+	driver.Driver
+	storage   model.Storage
+	data      []byte
+	calls     int
+	fail      bool
+	interrupt func()
+}
+
+func (s *notificationSource) Config() driver.Config      { return driver.Config{NoCache: true} }
+func (s *notificationSource) GetStorage() *model.Storage { return &s.storage }
+func (s *notificationSource) Get(context.Context, string) (model.Obj, error) {
+	return &model.Object{Name: "source.bin", Size: int64(len(s.data))}, nil
+}
+func (s *notificationSource) Link(context.Context, model.Obj, model.LinkArgs) (*model.Link, error) {
+	expiration := time.Duration(0)
+	return &model.Link{Expiration: &expiration, RangeReader: stream.RangeReaderFunc(func(ctx context.Context, r http_range.Range) (io.ReadCloser, error) {
+		s.calls++
+		if s.interrupt != nil {
+			s.interrupt()
+			return nil, context.Canceled
+		}
+		if s.fail {
+			return nil, errors.New("source unavailable")
+		}
+		if s.calls == 1 {
+			return io.NopCloser(io.MultiReader(bytes.NewReader(s.data[:3]), failingNotificationReader{})), nil
+		}
+		return io.NopCloser(bytes.NewReader(s.data[r.Start : r.Start+r.Length])), nil
+	})}, nil
+}
+
+type failingNotificationReader struct{}
+
+type notificationHooks interface {
+	SetCtx(context.Context)
+	SetID(string)
+	OnSucceeded()
+	OnFailed()
+}
+
+func TestTaskNotificationAdapterMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name, taskType string
+		makeTask       func() notificationHooks
+	}{
+		{"upload", "upload", func() notificationHooks { return &UploadTask{storage: &notificationSource{}} }},
+		{"copy", "copy", func() notificationHooks { return &FileTransferTask{TaskType: copy} }},
+		{"move", "move", func() notificationHooks { return &FileTransferTask{TaskType: move} }},
+		{"merge", "copy", func() notificationHooks { return &FileTransferTask{TaskType: merge} }},
+		{"decompress", "decompress", func() notificationHooks { return &ArchiveDownloadTask{} }},
+		{"decompress_upload", "decompress_upload", func() notificationHooks { return &ArchiveContentUploadTask{} }},
+		{"seed_generate", "seed_generate", func() notificationHooks { return &SeedGenerateTask{} }},
+		{"server_download", "server_download", func() notificationHooks { return &ServerDownloadTask{} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := fsRecordNotifications(t)
+			for _, success := range []bool{false, true} {
+				task := tc.makeTask()
+				task.SetCtx(context.Background())
+				task.SetID(tc.name)
+				before := len(recorder.events)
+				kind := notify.TaskFailed
+				if success {
+					task.OnSucceeded()
+					kind = notify.TaskSucceeded
+				} else {
+					task.OnFailed()
+				}
+				if len(recorder.events) != before+1 || recorder.events[before].TaskType != tc.taskType || recorder.events[before].Kind != kind {
+					t.Fatal(recorder.events)
+				}
+			}
+		})
+	}
+}
+
+func (failingNotificationReader) Read([]byte) (int, error) {
+	return 0, errors.New("source disconnected")
+}
+
+func TestServerDownloadNotificationLifecycle(t *testing.T) {
+	for _, mode := range []string{"retry_success", "final_failure", "pause_resume", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			recorder := fsRecordNotifications(t)
+			source := &notificationSource{data: []byte("notification download fixture"), storage: model.Storage{MountPath: "/notify-test/" + mode}}
+			task := &ServerDownloadTask{SrcStorage: source, SrcActualPath: "/source.bin", DstLocalPath: filepath.Join(t.TempDir(), "result.bin")}
+			task.SetID(mode)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			task.SetCtx(ctx)
+			task.SetCancelFunc(cancel)
+			task.SetRetry(0, 1)
+			if mode == "final_failure" {
+				source.fail = true
+			}
+			if mode == "pause_resume" || mode == "cancel" {
+				source.interrupt = func() {
+					if mode == "pause_resume" {
+						task.SuppressTaskNotification()
+						task.SetPaused(true)
+					}
+					task.Cancel()
+				}
+			}
+			tache.Worker[*ServerDownloadTask]{}.Execute(task)
+			if mode == "cancel" || mode == "pause_resume" {
+				if len(recorder.events) != 0 {
+					t.Fatal("cancel/pause notified", recorder.events)
+				}
+				if mode == "cancel" {
+					return
+				}
+				source.interrupt = nil
+				task.SetPaused(false)
+				ctx2, cancel2 := context.WithCancel(context.Background())
+				defer cancel2()
+				task.SetCtx(ctx2)
+				task.SetCancelFunc(cancel2)
+				task.SetRetry(0, 1)
+				task.SetState(tache.StateWaitingRetry)
+				task.SetErr(nil)
+				tache.Worker[*ServerDownloadTask]{}.Execute(task)
+			}
+			want := notify.TaskSucceeded
+			if mode == "final_failure" {
+				want = notify.TaskFailed
+			}
+			if len(recorder.events) != 1 || recorder.events[0].Kind != want || recorder.events[0].TaskType != "server_download" {
+				t.Fatalf("events=%+v", recorder.events)
+			}
+			if mode != "final_failure" {
+				got, err := os.ReadFile(task.DstLocalPath)
+				if err != nil || !bytes.Equal(got, source.data) {
+					t.Fatalf("download=%q error=%v", got, err)
+				}
+			}
+			if source.calls != 2 {
+				t.Fatalf("expected two source attempts, got %d", source.calls)
+			}
+		})
+	}
+}
+
+func TestSeedSaveRegistrationIsSilentAndFinishNotifiesOnce(t *testing.T) {
+	recorder := fsRecordNotifications(t)
+	old := SeedSaveTaskManager
+	SeedSaveTaskManager = tache.NewManager[*SeedSaveTask](tache.WithRunning(false))
+	defer func() { SeedSaveTaskManager = old }()
+	task := NewSeedSaveTask(context.Background(), nil, "credential-bearing title must not leave task")
+	if len(recorder.events) != 0 {
+		t.Fatal("temporary succeeded registration notified")
+	}
+	task.Finish(nil)
+	task.Finish(nil)
+	if len(recorder.events) != 1 || recorder.events[0].TaskType != "seed_save" || recorder.events[0].Kind != notify.TaskSucceeded {
+		t.Fatal(recorder.events)
+	}
+	failed := NewSeedSaveTask(context.Background(), nil, "failure")
+	failed.Finish(errors.New("private source error"))
+	canceled := NewSeedSaveTask(context.Background(), nil, "canceled")
+	canceled.Cancel()
+	canceled.Finish(context.Canceled)
+	if len(recorder.events) != 2 || recorder.events[1].Kind != notify.TaskFailed {
+		t.Fatal(recorder.events)
+	}
+}

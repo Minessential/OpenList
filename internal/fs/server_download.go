@@ -25,6 +25,7 @@ import (
 
 type ServerDownloadTask struct {
 	task.TaskExtension
+	runtime          *serverDownloadRuntime
 	SrcStorage       driver.Driver `json:"-"`
 	SrcPath          string        `json:"src_path"`
 	SrcStorageMp     string        `json:"src_storage_mp"`
@@ -109,6 +110,9 @@ func serverDownloadPartialPath(dstLocalPath string) string {
 }
 
 func (t *ServerDownloadTask) ensurePartialLocalPath() {
+	r := t.runtimeState()
+	r.Lock()
+	defer r.Unlock()
 	if t.PartialLocalPath == "" && t.DstLocalPath != "" {
 		t.PartialLocalPath = serverDownloadPartialPath(t.DstLocalPath)
 	}
@@ -116,6 +120,9 @@ func (t *ServerDownloadTask) ensurePartialLocalPath() {
 
 func (t *ServerDownloadTask) RefreshResumeOffset() int64 {
 	t.ensurePartialLocalPath()
+	r := t.runtimeState()
+	r.Lock()
+	defer r.Unlock()
 	if t.PartialLocalPath == "" {
 		t.ResumeOffset = 0
 		return t.ResumeOffset
@@ -136,7 +143,7 @@ func (t *ServerDownloadTask) IsResumable() bool {
 	if _, err := os.Stat(t.DstLocalPath); err == nil {
 		return false
 	}
-	return t.RefreshResumeOffset() > 0 || t.Paused || t.GetState() == tache.StateFailed || t.GetState() == tache.StateCanceled
+	return t.RefreshResumeOffset() > 0 || t.IsPaused() || t.GetState() == tache.StateFailed || t.GetState() == tache.StateCanceled
 }
 
 func serverDownloadSrcHash(obj model.Obj) string {
@@ -148,6 +155,10 @@ func serverDownloadSrcHash(obj model.Obj) string {
 }
 
 func (t *ServerDownloadTask) validateAndStoreSource(obj model.Obj) error {
+	defer t.Persist()
+	r := t.runtimeState()
+	r.Lock()
+	defer r.Unlock()
 	size := obj.GetSize()
 	modTime := int64(0)
 	if !obj.ModTime().IsZero() {
@@ -172,7 +183,6 @@ func (t *ServerDownloadTask) validateAndStoreSource(obj model.Obj) error {
 	if hash != "" {
 		t.SrcHash = hash
 	}
-	t.Persist()
 	return nil
 }
 
@@ -184,8 +194,11 @@ func (t *ServerDownloadTask) setDownloadedBytes(downloaded int64) {
 	if total > 0 && downloaded > total {
 		downloaded = total
 	}
+	r := t.runtimeState()
+	r.Lock()
 	t.DownloadedBytes = downloaded
 	t.ResumeOffset = downloaded
+	r.Unlock()
 	if total <= 0 {
 		t.SetProgress(0)
 		return
@@ -195,7 +208,7 @@ func (t *ServerDownloadTask) setDownloadedBytes(downloaded int64) {
 
 func (t *ServerDownloadTask) normalizeRecoveredState() {
 	t.ensurePartialLocalPath()
-	if t.Paused {
+	if t.IsPaused() {
 		t.SetState(tache.StateCanceled)
 		return
 	}
@@ -220,12 +233,21 @@ func (t *ServerDownloadTask) GetName() string {
 }
 
 func (t *ServerDownloadTask) GetStatus() string {
+	r := t.runtimeState()
+	r.Lock()
+	defer r.Unlock()
 	return t.Status
 }
 
 func (t *ServerDownloadTask) Run() error {
+	t.setCallbackPending(true)
 	t.ensurePartialLocalPath()
-	t.Paused = false
+	if t.IsPaused() {
+		return context.Canceled
+	}
+	if err := t.Ctx().Err(); err != nil {
+		return err
+	}
 	if t.SrcStorage == nil {
 		storage, _, err := op.GetStorageAndActualPath(t.SrcStorageMp)
 		if err != nil {
@@ -236,46 +258,46 @@ func (t *ServerDownloadTask) Run() error {
 
 	t.ClearEndTime()
 	t.SetStartTime(time.Now())
-	t.FailedReason = ""
+	t.setFailedReason("")
 	defer func() { t.SetEndTime(time.Now()) }()
 
-	t.Status = "checking target file"
+	t.setStatus("checking target file")
 	if _, err := os.Stat(t.DstLocalPath); err == nil {
 		err := fmt.Errorf("target file already exists: %s", t.DstLocalPath)
-		t.FailedReason = err.Error()
+		t.setFailedReason(err.Error())
 		return err
 	} else if !os.IsNotExist(err) {
-		t.FailedReason = err.Error()
+		t.setFailedReason(err.Error())
 		return errors.WithMessage(err, "failed check target file")
 	}
 
-	t.Status = "getting src object"
+	t.setStatus("getting src object")
 	srcObj, err := op.Get(t.Ctx(), t.SrcStorage, t.SrcActualPath)
 	if err != nil {
-		t.FailedReason = err.Error()
+		t.setFailedReason(err.Error())
 		return errors.WithMessagef(err, "failed get src [%s] file", t.SrcActualPath)
 	}
 	if srcObj.IsDir() {
-		t.FailedReason = "server download does not support folders"
+		t.setFailedReason("server download does not support folders")
 		return fmt.Errorf("server download does not support folders")
 	}
 	t.SetTotalBytes(srcObj.GetSize())
 	if err := t.validateAndStoreSource(srcObj); err != nil {
-		t.FailedReason = err.Error()
+		t.setFailedReason(err.Error())
 		return err
 	}
 
-	t.Status = "checking partial file"
+	t.setStatus("checking partial file")
 	offset := t.RefreshResumeOffset()
 	if offset > srcObj.GetSize() {
 		err := fmt.Errorf("partial file is larger than source file: partial=%d source=%d", offset, srcObj.GetSize())
-		t.FailedReason = err.Error()
+		t.setFailedReason(err.Error())
 		return err
 	}
 	t.setDownloadedBytes(offset)
 
 	if err := os.MkdirAll(filepath.Dir(t.DstLocalPath), 0o700); err != nil {
-		t.FailedReason = err.Error()
+		t.setFailedReason(err.Error())
 		return errors.WithMessage(err, "failed create target directory")
 	}
 
@@ -286,10 +308,10 @@ func (t *ServerDownloadTask) Run() error {
 	}
 
 	if remaining > 0 {
-		t.Status = "getting src object link"
+		t.setStatus("getting src object link")
 		link, srcObj, err := op.Link(t.Ctx(), t.SrcStorage, t.SrcActualPath, model.LinkArgs{})
 		if err != nil {
-			t.FailedReason = err.Error()
+			t.setFailedReason(err.Error())
 			return errors.WithMessagef(err, "failed get [%s] link", t.SrcActualPath)
 		}
 		defer link.Close()
@@ -299,71 +321,71 @@ func (t *ServerDownloadTask) Run() error {
 			Ctx: t.Ctx(),
 		}, link)
 		if err != nil {
-			t.FailedReason = err.Error()
+			t.setFailedReason(err.Error())
 			return errors.WithMessagef(err, "failed get [%s] stream", t.SrcActualPath)
 		}
 		defer ss.Close()
 
 		file, err := os.OpenFile(t.PartialLocalPath, os.O_WRONLY|os.O_CREATE, 0o600)
 		if err != nil {
-			t.FailedReason = err.Error()
+			t.setFailedReason(err.Error())
 			return errors.WithMessage(err, "failed open partial file")
 		}
 		if _, err := file.Seek(offset, 0); err != nil {
 			_ = file.Close()
-			t.FailedReason = err.Error()
+			t.setFailedReason(err.Error())
 			return errors.WithMessage(err, "failed seek partial file")
 		}
 
-		t.Status = "downloading to server"
+		t.setStatus("downloading to server")
 		reader, err := ss.RangeRead(http_range.Range{Start: offset, Length: remaining})
 		if err != nil {
 			_ = file.Close()
-			t.FailedReason = err.Error()
+			t.setFailedReason(err.Error())
 			return errors.WithMessage(err, "failed create ranged source reader")
 		}
 		if err := utils.CopyWithCtx(t.Ctx(), file, reader, remaining, progressFn); err != nil {
 			_ = file.Close()
-			t.FailedReason = err.Error()
+			t.setFailedReason(err.Error())
 			return errors.WithMessage(err, "failed download file to server")
 		}
 		if err := file.Close(); err != nil {
-			t.FailedReason = err.Error()
+			t.setFailedReason(err.Error())
 			return errors.WithMessage(err, "failed close partial file")
 		}
 	} else if t.GetTotalBytes() == 0 {
 		file, err := os.OpenFile(t.PartialLocalPath, os.O_WRONLY|os.O_CREATE, 0o600)
 		if err != nil {
-			t.FailedReason = err.Error()
+			t.setFailedReason(err.Error())
 			return errors.WithMessage(err, "failed create empty partial file")
 		}
 		if err := file.Close(); err != nil {
-			t.FailedReason = err.Error()
+			t.setFailedReason(err.Error())
 			return errors.WithMessage(err, "failed close empty partial file")
 		}
 	}
 	partialInfo, err := os.Stat(t.PartialLocalPath)
 	if err != nil {
-		t.FailedReason = err.Error()
+		t.setFailedReason(err.Error())
 		return errors.WithMessage(err, "failed stat partial file")
 	}
 	if partialInfo.Size() != t.GetTotalBytes() {
 		err := fmt.Errorf("partial file size mismatch: partial=%d source=%d", partialInfo.Size(), t.GetTotalBytes())
-		t.FailedReason = err.Error()
+		t.setFailedReason(err.Error())
 		return err
 	}
 	if _, err := os.Stat(t.DstLocalPath); err == nil {
-		t.FailedReason = "target file already exists"
+		t.setFailedReason("target file already exists")
 		return fmt.Errorf("target file already exists: %s", t.DstLocalPath)
 	} else if !os.IsNotExist(err) {
-		t.FailedReason = err.Error()
+		t.setFailedReason(err.Error())
 		return errors.WithMessage(err, "failed check target file before rename")
 	}
 	if err := os.Rename(t.PartialLocalPath, t.DstLocalPath); err != nil {
-		t.FailedReason = err.Error()
+		t.setFailedReason(err.Error())
 		return errors.WithMessage(err, "failed rename partial file")
 	}
-	t.Status = "downloaded to server"
+	t.setStatus("downloaded to server")
 	t.setDownloadedBytes(t.GetTotalBytes())
 	return nil
 }

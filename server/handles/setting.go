@@ -30,6 +30,12 @@ func ResetToken(c *gin.Context) {
 func GetSetting(c *gin.Context) {
 	key := c.Query("key")
 	keys := c.Query("keys")
+	for _, k := range append(strings.Split(keys, ","), key) {
+		if k == conf.NotificationConfig {
+			common.ErrorStrResp(c, "notification_config_requires_dedicated_api", 400)
+			return
+		}
+	}
 	if key != "" {
 		item, err := op.GetSettingItemByKey(key)
 		if err != nil {
@@ -52,6 +58,12 @@ func SaveSettings(c *gin.Context) {
 	if err := c.ShouldBind(&req); err != nil {
 		common.ErrorResp(c, err, 400)
 		return
+	}
+	for _, item := range req {
+		if item.Key == conf.NotificationConfig {
+			common.ErrorStrResp(c, "notification_config_requires_dedicated_api", 400)
+			return
+		}
 	}
 	if err := op.SaveSettingItems(req); err != nil {
 		common.ErrorResp(c, err, 500)
@@ -90,13 +102,13 @@ func ListSettings(c *gin.Context) {
 		common.ErrorResp(c, err, 400)
 		return
 	}
-	common.SuccessResp(c, settings)
+	common.SuccessResp(c, op.WithoutNotificationConfig(settings))
 }
 
 func DefaultSettings(c *gin.Context) {
 	groupStr := c.Query("group")
 	groupsStr := c.Query("groups")
-	settings := data.InitialSettings()
+	settings := op.WithoutNotificationConfig(data.InitialSettings())
 	if groupsStr == "" && groupStr == "" {
 		for i := range settings {
 			(&settings[i]).Index = uint(i)
@@ -135,6 +147,10 @@ func DefaultSettings(c *gin.Context) {
 
 func DeleteSetting(c *gin.Context) {
 	key := c.Query("key")
+	if key == conf.NotificationConfig {
+		common.ErrorStrResp(c, "notification_config_requires_dedicated_api", 400)
+		return
+	}
 	if err := op.DeleteSettingItemByKey(key); err != nil {
 		common.ErrorResp(c, err, 500)
 		return
@@ -143,5 +159,7 @@ func DeleteSetting(c *gin.Context) {
 }
 
 func PublicSettings(c *gin.Context) {
-	common.SuccessResp(c, op.GetPublicSettingsMap())
+	settings := op.GetPublicSettingsMap()
+	delete(settings, conf.NotificationConfig)
+	common.SuccessResp(c, settings)
 }

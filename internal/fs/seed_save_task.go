@@ -86,10 +86,14 @@ func (t *SeedSaveTask) Finish(err error) {
 	if err != nil {
 		t.SetErr(err)
 		t.SetState(tache.StateFailed)
+		t.NotifyTask("seed_save", false)
+		t.Persist()
 		return
 	}
 	t.SetProgress(100)
 	t.SetState(tache.StateSucceeded)
+	t.NotifyTask("seed_save", true)
+	t.Persist()
 }
 
 var SeedSaveTaskManager *tache.Manager[*SeedSaveTask]

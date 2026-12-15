@@ -120,6 +120,7 @@ Thank you for your support and understanding of the OpenList project.
 - [x] Offline download
 - [x] Copy files between two storage
 - [x] Multi-thread downloading acceleration for single-thread download/stream
+- [x] Administrator notifications for task and storage events via Apprise
 
 ## Document
 

@@ -89,6 +89,12 @@ func initSettings() {
 			(len(migrationValue) == 0 || stored.Value != migrationValue) {
 			item.Value = stored.Value
 		}
+		if item.Key == conf.NotificationConfig {
+			if err := initNotificationSetting(*item); err != nil {
+				utils.Log.Fatal("notification_config_registration_failed")
+			}
+			continue
+		}
 		_, err = op.HandleSettingItemHook(item)
 		if err != nil {
 			utils.Log.Errorf("failed to execute hook on %s: %+v", item.Key, err)
@@ -213,6 +219,7 @@ func InitialSettings() []model.SettingItem {
 		{Key: conf.SeedDefaultTrackers, Value: "", Type: conf.TypeText, Group: model.GLOBAL, Flag: model.PRIVATE, Help: `Default tracker list offered when generating torrent seeds (one tracker per line)`},
 
 		// single settings
+		notificationSetting(),
 		{Key: conf.Token, Value: token, Type: conf.TypeString, Group: model.SINGLE, Flag: model.PRIVATE},
 		{Key: conf.SearchIndex, Value: "none", Type: conf.TypeSelect, Options: "database,database_non_full_text,bleve,meilisearch,none", Group: model.INDEX},
 		{Key: conf.AutoUpdateIndex, Value: "false", Type: conf.TypeBool, Group: model.INDEX},

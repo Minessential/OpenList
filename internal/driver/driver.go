@@ -26,6 +26,12 @@ type Meta interface {
 	Drop(ctx context.Context) error
 }
 
+// InformationalStatus identifies display-only text, including before Init on restart.
+// Implementations must be pure and must not access credentials.
+type InformationalStatus interface {
+	IsInformationalStatus(string) bool
+}
+
 type Other interface {
 	Other(ctx context.Context, args model.OtherArgs) (interface{}, error)
 }

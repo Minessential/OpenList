@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/pkg/singleflight"
@@ -77,6 +78,7 @@ func GetPublicSettingItems() ([]model.SettingItem, error) {
 		if err != nil {
 			return nil, err
 		}
+		_items = WithoutNotificationConfig(_items)
 		settingGroupCacheF("ALL_PUBLIC_SETTING_ITEMS", _items)
 		return _items, nil
 	})
@@ -187,6 +189,9 @@ func SaveSettingItem(item *model.SettingItem) (err error) {
 }
 
 func DeleteSettingItemByKey(key string) error {
+	if key == conf.NotificationConfig {
+		return errors.New("notification_config_requires_dedicated_api")
+	}
 	old, err := GetSettingItemByKey(key)
 	if err != nil {
 		return errors.WithMessage(err, "failed to get settingItem")

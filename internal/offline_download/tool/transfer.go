@@ -96,6 +96,7 @@ func (t *TransferTask) OnSucceeded() {
 		}
 	}
 	task_group.TransferCoordinator.Done(context.WithoutCancel(t.Ctx()), t.groupID, true)
+	t.NotifyTask("offline_download_transfer", true)
 }
 
 func (t *TransferTask) OnFailed() {
@@ -107,6 +108,7 @@ func (t *TransferTask) OnFailed() {
 		}
 	}
 	task_group.TransferCoordinator.Done(context.WithoutCancel(t.Ctx()), t.groupID, false)
+	t.NotifyTask("offline_download_transfer", false)
 }
 
 func (t *TransferTask) SetRetry(retry int, maxRetry int) {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	log "github.com/sirupsen/logrus"
 )
@@ -355,6 +356,20 @@ func messageFor(e Event, test bool) Message {
 	if e.TaskType != "" {
 		body += "\nTask type: " + safeText(e.TaskType)
 	}
+	if e.TaskType == "server_download" && (e.Kind == TaskSucceeded || e.Kind == TaskFailed) {
+		// Local paths may exceed the short identifier limit (including Windows
+		// extended-length paths). Keep ordinary names and paths intact.
+		if name := safeDetailText(e.FileName, 1024); name != "" {
+			body += "\nFile: " + name
+		}
+		if target := safeDetailText(e.TargetPath, 32768); target != "" {
+			label := "Target path: "
+			if e.Kind == TaskSucceeded {
+				label = "Saved path: "
+			}
+			body += "\n" + label + target
+		}
+	}
 	if e.Driver != "" {
 		body += "\nDriver: " + safeText(e.Driver)
 	}
@@ -382,6 +397,26 @@ func safeText(s string) string {
 		return r
 	}, string(r))
 }
+
+// safeDetailText removes controls, line separators and invisible formatting
+// (including bidi overrides), then bounds visible runes plus a truncation marker.
+func safeDetailText(s string, limit int) string {
+	var b strings.Builder
+	count := 0
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
+			continue
+		}
+		if count == limit {
+			b.WriteRune('…')
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	return b.String()
+}
+
 func waitContext(ctx context.Context, delay time.Duration) error {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()

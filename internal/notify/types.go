@@ -32,6 +32,8 @@ type Event struct {
 	OccurredAt time.Time
 	Driver     string
 	Category   string // controlled category, never raw driver text
+	FileName   string // optional server download snapshot, never the task name
+	TargetPath string // final local destination, not the partial file or source URL
 }
 
 type Message struct {

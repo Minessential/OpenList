@@ -86,9 +86,16 @@ func (t *TaskExtension) SetErr(err error) {
 	t.Base.SetErr(err)
 }
 
+// NotificationDetails contains optional strings captured by the task's final callback.
+// Do not include task names, errors, source URLs or credentials.
+type NotificationDetails struct {
+	FileName   string
+	TargetPath string
+}
+
 // NotifyTask is called only by final lifecycle callbacks, never per Run error.
 // tache invokes OnFailed during StateFailing even for cancellation.
-func (t *TaskExtension) NotifyTask(taskType string, succeeded bool) {
+func (t *TaskExtension) NotifyTask(taskType string, succeeded bool, details ...NotificationDetails) {
 	n := t.notificationState()
 	n.mu.Lock()
 	if n.finished {
@@ -114,5 +121,10 @@ func (t *TaskExtension) NotifyTask(taskType string, succeeded bool) {
 	if taskType == "merge" {
 		taskType = "copy"
 	}
-	notify.Publish(notify.Event{Kind: kind, ObjectID: t.GetID(), TaskType: taskType, RunID: runID, OccurredAt: time.Now()})
+	event := notify.Event{Kind: kind, ObjectID: t.GetID(), TaskType: taskType, RunID: runID, OccurredAt: time.Now()}
+	if taskType == "server_download" && len(details) > 0 {
+		event.FileName = details[0].FileName
+		event.TargetPath = details[0].TargetPath
+	}
+	notify.Publish(event)
 }

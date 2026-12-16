@@ -3,10 +3,12 @@ package notify
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type providerFunc func(context.Context, Message) error
@@ -310,6 +312,65 @@ func TestConfigValidationAndSnapshots(t *testing.T) {
 	}
 	if c.Validate(true) == nil {
 		t.Fatal("incomplete test allowed")
+	}
+}
+
+func TestServerDownloadMessageDetails(t *testing.T) {
+	for _, kind := range []Kind{TaskSucceeded, TaskFailed} {
+		label, wrongLabel := "Saved path: ", "Target path: "
+		if kind == TaskFailed {
+			label, wrongLabel = wrongLabel, label
+		}
+		for _, tc := range []struct {
+			name, file, target, wantFile, wantTarget string
+		}{
+			{"Chinese and long ordinary path", "中文文件.txt", "/保存/" + strings.Repeat("普通目录/", 100) + "中文文件.txt", "中文文件.txt", "/保存/" + strings.Repeat("普通目录/", 100) + "中文文件.txt"},
+			{"controls", "中\x00\n\r\t\x7f\u0085\u202e文.txt", "/保\u2028\u2029\u2066存/文\x1b件.txt", "中文.txt", "/保存/文件.txt"},
+			{"limits", strings.Repeat("文", 1024), strings.Repeat("路", 32768), strings.Repeat("文", 1024), strings.Repeat("路", 32768)},
+			{"over limits", strings.Repeat("文", 1025), strings.Repeat("路", 32769), strings.Repeat("文", 1024) + "…", strings.Repeat("路", 32768) + "…"},
+			{"controls before limit", strings.Repeat("\n", 1025) + "文件.txt", strings.Repeat("\r", 32769) + "/目录/文件.txt", "文件.txt", "/目录/文件.txt"},
+			{"empty", "", "", "", ""},
+			{"only controls", "\n\u202e", "\r\u0085", "", ""},
+		} {
+			t.Run(string(kind)+"/"+tc.name, func(t *testing.T) {
+				body := messageFor(Event{Kind: kind, TaskType: "server_download", FileName: tc.file, TargetPath: tc.target}, false).Body
+				if !utf8.ValidString(body) || strings.Contains(body, wrongLabel) {
+					t.Fatalf("invalid body or wrong path label: %q", body)
+				}
+				want := ""
+				if tc.wantFile != "" {
+					want += "\nFile: " + tc.wantFile
+				}
+				if tc.wantTarget != "" {
+					want += "\n" + label + tc.wantTarget
+				}
+				start := strings.Index(body, "\nTask type: server_download") + len("\nTask type: server_download")
+				end := strings.Index(body, "\nRun:")
+				if got := body[start:end]; got != want {
+					t.Fatalf("details differ: got %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestOtherMessagesDoNotIncludeDownloadDetails(t *testing.T) {
+	for _, kind := range []Kind{TaskSucceeded, TaskFailed, StorageFailed, StorageRecovered} {
+		for _, taskType := range append([]string{""}, TaskTypes...) {
+			if taskType == "server_download" && (kind == TaskSucceeded || kind == TaskFailed) {
+				continue
+			}
+			body := messageFor(Event{Kind: kind, TaskType: taskType, FileName: "unrelated-file", TargetPath: "/unrelated-path"}, false).Body
+			for _, unwanted := range []string{"File:", "Saved path:", "Target path:", "unrelated"} {
+				if strings.Contains(body, unwanted) {
+					t.Fatalf("%s/%s contains download details: %q", kind, taskType, body)
+				}
+			}
+		}
+	}
+	testBody := messageFor(Event{TaskType: "server_download", FileName: "unrelated-file", TargetPath: "/unrelated-path"}, true).Body
+	if strings.Contains(testBody, "unrelated") {
+		t.Fatal("test notification contains download details")
 	}
 }
 
